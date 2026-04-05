@@ -1,0 +1,21 @@
+{
+  "source_app": "coros",
+  "source_surface": "manual_screen",
+  "capture_method": "manual_entry",
+  "capture_confidence": 0.95,
+  "stability_tier": "fallback",
+  "observed_at": "2026-04-05T14:30:00Z",
+  "screen_name": "training_status",
+  "card_key": "training_status",
+  "metric_family": "intensity_trend_pct",
+  "value_number": 97,
+  "unit": "percent",
+  "status_label": "Maintaining",
+  "range_set_name": "coros_intensity_trend",
+  "bands": [
+    { "label": "Decreasing", "min_value": 0, "max_value": 49, "unit": "percent", "inclusive_min": true, "inclusive_max": true, "sort_order": 1 },
+    { "label": "Resuming/Performance", "min_value": 50, "max_value": 79, "unit": "percent", "inclusive_min": true, "inclusive_max": true, "sort_order": 2 },
+    { "label": "Maintaining", "min_value": 80, "max_value": 99, "unit": "percent", "inclusive_min": true, "inclusive_max": true, "sort_order": 3 }
+  ],
+  "notes": "fixture"
+}

@@ -1,0 +1,13 @@
+{
+  "source_app": "withings",
+  "source_surface": "mobile_app",
+  "capture_method": "structured_app_snapshot",
+  "capture_confidence": 0.9,
+  "observed_at": "2026-04-05T08:00:00Z",
+  "screen_name": "body_composition",
+  "card_key": "body_composition",
+  "metric_family": "lean_mass_pct",
+  "value_number": 73.4,
+  "unit": "percent",
+  "status_label": "Low"
+}

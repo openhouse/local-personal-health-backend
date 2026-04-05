@@ -1,0 +1,11 @@
+<TrainingCenterDatabase>
+  <Activities>
+    <Activity>
+      <Id>2026-04-05T10:00:00Z</Id>
+      <Lap>
+        <TotalTimeSeconds>3600</TotalTimeSeconds>
+        <DistanceMeters>10000</DistanceMeters>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>
