@@ -1,0 +1,28 @@
+{
+  "source_app": "coros",
+  "source_surface": "training_hub_web",
+  "capture_method": "manual_json",
+  "capture_confidence": 0.95,
+  "observed_at": "2026-04-05T10:00:00Z",
+  "reported_as_of": "2026-04-05T10:00:00Z",
+  "screen_name": "recovery",
+  "metrics": [
+    {
+      "metric_family": "recovery_hours_remaining",
+      "value_duration_seconds": 97200,
+      "status_label": "Ready for easy training"
+    },
+    {
+      "metric_family": "intensity_trend_pct",
+      "value_number": 97,
+      "unit": "percent",
+      "status_label": "Maintaining",
+      "bands": [
+        { "label": "Decreasing", "min_value": 0, "max_value": 49, "sort_order": 1 },
+        { "label": "Resuming/Performance", "min_value": 50, "max_value": 79, "sort_order": 2 },
+        { "label": "Maintaining", "min_value": 80, "max_value": 99, "sort_order": 3 }
+      ]
+    }
+  ],
+  "notes": "Imported from COROS status screen"
+}

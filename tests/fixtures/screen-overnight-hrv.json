@@ -1,0 +1,14 @@
+{
+  "source_app": "coros",
+  "source_surface": "manual_screen",
+  "capture_method": "manual_entry",
+  "capture_confidence": 0.95,
+  "observed_at": "2026-04-05T06:00:00Z",
+  "screen_name": "overnight_hrv",
+  "card_key": "overnight_hrv",
+  "metric_family": "hrv_ms",
+  "value_number": 15,
+  "unit": "ms",
+  "status_label": "Reduced",
+  "recommendation_text": "Normal Range 17-23 ms"
+}

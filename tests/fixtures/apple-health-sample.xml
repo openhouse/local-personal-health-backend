@@ -1,0 +1,6 @@
+<HealthData>
+  <Record type="HKQuantityTypeIdentifierBodyMass" startDate="2026-04-05T08:00:00Z" endDate="2026-04-05T08:00:00Z" value="75.2" unit="kg"/>
+  <Record type="HKQuantityTypeIdentifierBodyFatPercentage" startDate="2026-04-05T08:00:00Z" endDate="2026-04-05T08:00:00Z" value="0.19" unit="%"/>
+  <Record type="HKQuantityTypeIdentifierHeartRateVariabilitySDNN" startDate="2026-04-05T07:00:00Z" endDate="2026-04-05T07:00:00Z" value="42" unit="ms"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" startDate="2026-04-04T23:00:00Z" endDate="2026-04-05T06:00:00Z" value="HKCategoryValueSleepAnalysisAsleep" unit="count"/>
+</HealthData>
