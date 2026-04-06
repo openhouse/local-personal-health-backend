@@ -314,6 +314,72 @@ export function importAppleHealthXml(db: DB, rawRoot: string, xmlBytes: Buffer, 
   });
 }
 
+export type AppleXmlFormat = 'health_data' | 'cda' | 'unsupported';
+export type AppleInboxImportResult = {
+  file: string;
+  status: 'imported' | 'failed' | 'skipped';
+  format: AppleXmlFormat;
+  message: string;
+  importedCount?: number;
+  error?: string;
+};
+
+function stripPrologAndDoctype(xml: string): string {
+  return xml
+    .replace(/^\uFEFF?/, '')
+    .replace(/<\?xml[\s\S]*?\?>/i, '')
+    .replace(/<!DOCTYPE[\s\S]*?\]\s*>/i, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/i, '')
+    .trimStart();
+}
+
+export function detectAppleXmlFormat(xml: string): AppleXmlFormat {
+  const normalized = stripPrologAndDoctype(xml);
+  const rootTag = normalized.match(/^<([A-Za-z_][\w:.-]*)\b/)?.[1]?.toLowerCase();
+  if (rootTag === 'healthdata') return 'health_data';
+  if (rootTag === 'clinicaldocument') return 'cda';
+  return 'unsupported';
+}
+
+export function importAppleHealthInboxFile(db: DB, rawRoot: string, file: string, observedAt: string): AppleInboxImportResult {
+  try {
+    const xmlBytes = fs.readFileSync(file);
+    const format = detectAppleXmlFormat(xmlBytes.toString('utf8'));
+    if (format === 'cda') {
+      return {
+        file,
+        status: 'skipped',
+        format,
+        message: 'unsupported Apple Health format: expected HealthData export.xml, got CDA document'
+      };
+    }
+    if (format !== 'health_data') {
+      return {
+        file,
+        status: 'skipped',
+        format,
+        message: 'unsupported Apple Health format: expected HealthData export.xml'
+      };
+    }
+    const result = importAppleHealthXml(db, rawRoot, xmlBytes, observedAt);
+    return {
+      file,
+      status: 'imported',
+      format,
+      message: 'imported Apple Health HealthData export.xml',
+      importedCount: result.count
+    };
+  } catch (error) {
+    return {
+      file,
+      status: 'failed',
+      format: 'unsupported',
+      message: 'apple health xml import failed',
+      error: String(error)
+    };
+  }
+}
+
 export function importCorosFile(db: DB, rawRoot: string, fileName: string, bytes: Buffer) {
   return withTransaction(db, () => {
     const lower = fileName.toLowerCase();

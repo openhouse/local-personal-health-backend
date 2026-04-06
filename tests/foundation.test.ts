@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb } from '../packages/db/src/db';
 import { migrate } from '../packages/db/src/migrate';
 import { persistRawArtifact } from '../packages/db/src/rawArtifactStore';
-import { importAppleHealthXml, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../packages/core/src/importers';
+import { detectAppleXmlFormat, importAppleHealthInboxFile, importAppleHealthXml, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../packages/core/src/importers';
 import { markCountdownStaleness, runDailySync, updateSourceStaleness } from '../packages/jobs/src/index';
 import { getLatestAssessment, getMetricHistory } from '../packages/read-models/src/index';
 
@@ -89,6 +89,55 @@ describe('foundation', () => {
     expect((db.prepare('SELECT COUNT(*) c FROM body_composition_samples').get() as any).c).toBe(1);
   });
 
+  it('apple realistic export with doctype imports without entity expansion failures', () => {
+    const db = openDb(path.join(tmp, 'apple-real.db'));
+    migrate(db, 'packages/db/migrations');
+    const xml = fs.readFileSync('tests/fixtures/apple-health-realistic-export.xml');
+    importAppleHealthXml(db, tmp, xml, new Date().toISOString());
+
+    expect((db.prepare('SELECT COUNT(*) c FROM source_observations').get() as any).c).toBe(5);
+    expect((db.prepare('SELECT COUNT(*) c FROM sleep_sessions').get() as any).c).toBe(1);
+    const body = db.prepare('SELECT weight_kg, body_fat_pct FROM body_composition_samples LIMIT 1').get() as any;
+    expect(body.weight_kg).toBe(75.2);
+    expect(body.body_fat_pct).toBe(0.19);
+    expect((db.prepare('SELECT COUNT(*) c FROM normalized_observations WHERE numeric_value = 42').get() as any).c).toBe(1);
+    expect((db.prepare('SELECT COUNT(*) c FROM normalized_observations WHERE numeric_value = 51').get() as any).c).toBe(1);
+  });
+
+  it('apple cda export is skipped with clear unsupported message', () => {
+    const db = openDb(path.join(tmp, 'apple-cda.db'));
+    migrate(db, 'packages/db/migrations');
+    const cdaFile = path.join(tmp, 'export_cda.xml');
+    fs.copyFileSync('tests/fixtures/apple-health-export-cda.xml', cdaFile);
+
+    const format = detectAppleXmlFormat(fs.readFileSync(cdaFile, 'utf8'));
+    expect(format).toBe('cda');
+
+    const result = importAppleHealthInboxFile(db, tmp, cdaFile, new Date().toISOString());
+    expect(result.status).toBe('skipped');
+    expect(result.message).toContain('unsupported Apple Health format');
+    expect((db.prepare('SELECT COUNT(*) c FROM source_observations').get() as any).c).toBe(0);
+  });
+
+  it('mixed apple inbox imports HealthData export.xml and skips export_cda.xml', () => {
+    const db = openDb(path.join(tmp, 'apple-mixed.db'));
+    migrate(db, 'packages/db/migrations');
+    const appleDir = path.join(tmp, 'apple-health');
+    fs.mkdirSync(appleDir, { recursive: true });
+    fs.copyFileSync('tests/fixtures/apple-health-realistic-export.xml', path.join(appleDir, 'export.xml'));
+    fs.copyFileSync('tests/fixtures/apple-health-export-cda.xml', path.join(appleDir, 'export_cda.xml'));
+
+    const entries = fs.readdirSync(appleDir).map((name) => {
+      const file = path.join(appleDir, name);
+      return importAppleHealthInboxFile(db, tmp, file, new Date().toISOString());
+    });
+
+    expect(entries.filter((r) => r.status === 'imported').length).toBe(1);
+    expect(entries.filter((r) => r.status === 'skipped').length).toBe(1);
+    expect(entries.find((r) => r.file.endsWith('export_cda.xml'))?.message).toContain('CDA');
+    expect((db.prepare('SELECT COUNT(*) c FROM sleep_sessions').get() as any).c).toBe(1);
+  });
+
   it('countdown derives target_at and stale marking flips', () => {
     const db = openDb(path.join(tmp, 'f.db'));
     migrate(db, 'packages/db/migrations');
@@ -118,6 +167,29 @@ describe('foundation', () => {
     expect((db.prepare('SELECT COUNT(*) c FROM source_staleness').get() as any).c).toBeGreaterThan(0);
     expect((db.prepare('SELECT COUNT(*) c FROM workouts').get() as any).c).toBe(1);
     expect((db.prepare('SELECT COUNT(*) c FROM workout_laps').get() as any).c).toBeGreaterThan(0);
+  });
+
+  it('job becomes partial_failure when one file in a phase fails and includes phase counts', () => {
+    const db = openDb(path.join(tmp, 'job-partial.db'));
+    migrate(db, 'packages/db/migrations');
+
+    const id = runDailySync(db, {
+      apple_health_xml: () => ({
+        summary: { found: 2, imported: 1, failed: 1, skipped: 0 },
+        results: [
+          { file: 'export.xml', status: 'imported' },
+          { file: 'broken.xml', status: 'failed', error: 'boom' }
+        ]
+      }),
+      staleness: () => ({ changed: 0 })
+    });
+
+    const row = db.prepare('SELECT status, details_json FROM job_runs WHERE id = ?').get(id) as any;
+    expect(row.status).toBe('partial_failure');
+    const details = JSON.parse(row.details_json);
+    expect(details.phases[0].status).toBe('partial_failure');
+    expect(details.phases[0].output.summary.failed).toBe(1);
+    expect(details.phases[0].output.summary.imported).toBe(1);
   });
 
   it('metric history can query by metric family string', () => {

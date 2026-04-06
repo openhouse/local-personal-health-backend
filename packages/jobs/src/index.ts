@@ -4,6 +4,8 @@ import { DB } from '../../db/src/db';
 
 type JobFn = (db: DB) => unknown;
 
+type PhaseStatus = 'ok' | 'partial_failure' | 'error';
+
 function tryAcquireLock(db: DB, lockName: string, owner: string): boolean {
   try {
     db.prepare('INSERT INTO job_locks(lock_name, owner, acquired_at) VALUES(?,?,?)').run(lockName, owner, new Date().toISOString());
@@ -68,13 +70,13 @@ export function runDailySync(db: DB, jobs: Record<string, JobFn>): number {
   for (const [name, fn] of Object.entries(jobs)) {
     try {
       const output = fn(db);
-      phases.push({ name, status: 'ok', output });
+      phases.push({ name, status: derivePhaseStatus(output), output });
     } catch (error) {
       phases.push({ name, status: 'error', error: String(error) });
     }
   }
 
-  const status = phases.some((p) => p.status === 'error') ? 'partial_failure' : 'completed';
+  const status = phases.some((p) => p.status === 'error' || p.status === 'partial_failure') ? 'partial_failure' : 'completed';
 
   db.prepare('UPDATE ingestion_runs SET finished_at = ?, status = ?, summary_json = ? WHERE id = ?')
     .run(new Date().toISOString(), status, JSON.stringify({ phases }), ingestionId);
@@ -87,6 +89,40 @@ export function runDailySync(db: DB, jobs: Record<string, JobFn>): number {
 
   releaseLock(db, 'daily_sync');
   return jobRunId;
+}
+
+function derivePhaseStatus(output: unknown): PhaseStatus {
+  const summary = findSummary(output);
+  if (summary) {
+    if (summary.failed > 0 && summary.imported === 0) return 'error';
+    if (summary.failed > 0) return 'partial_failure';
+    return 'ok';
+  }
+
+  const flat = flatten(output);
+  if (flat.length === 0) return 'ok';
+  const failures = flat.filter((entry) => entry.status === 'failed' || entry.ok === false).length;
+  const successes = flat.filter((entry) => entry.status === 'imported' || entry.ok === true).length;
+  if (failures > 0 && successes === 0) return 'error';
+  if (failures > 0) return 'partial_failure';
+  return 'ok';
+}
+
+function findSummary(output: unknown): { imported: number; failed: number; skipped: number } | null {
+  if (!output || typeof output !== 'object') return null;
+  const summary = (output as any).summary;
+  if (!summary || typeof summary !== 'object') return null;
+  if (typeof summary.imported === 'number' && typeof summary.failed === 'number' && typeof summary.skipped === 'number') {
+    return summary;
+  }
+  return null;
+}
+
+function flatten(output: unknown): Array<{ status?: string; ok?: boolean }> {
+  if (Array.isArray(output)) return output;
+  if (!output || typeof output !== 'object') return [];
+  if (Array.isArray((output as any).results)) return (output as any).results;
+  return [];
 }
 
 export function importInboxFiles(dir: string, extensionSet: Set<string>, handler: (absPath: string) => void): number {

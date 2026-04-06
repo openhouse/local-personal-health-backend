@@ -3,7 +3,7 @@ import { loadConfig } from '../../../packages/core/src/config';
 import { openDb } from '../../../packages/db/src/db';
 import { migrate } from '../../../packages/db/src/migrate';
 import { importInboxFiles, markCountdownStaleness, runDailySync, updateSourceStaleness } from '../../../packages/jobs/src/index';
-import { importAppleHealthXml, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../../../packages/core/src/importers';
+import { importAppleHealthInboxFile, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../../../packages/core/src/importers';
 import { runWithingsIncrementalSyncStub } from '../../../packages/connectors/withings/src/index';
 
 const config = loadConfig();
@@ -17,6 +17,14 @@ function cmdMigrate() {
 
 function cmdSyncAll() {
   migrate(db, 'packages/db/migrations');
+
+  const summarizeResults = (results: Array<{ status?: string; ok?: boolean }>) => ({
+    found: results.length,
+    imported: results.filter((r) => r.status === 'imported' || r.ok === true).length,
+    failed: results.filter((r) => r.status === 'failed' || r.ok === false).length,
+    skipped: results.filter((r) => r.status === 'skipped').length
+  });
+
   const id = runDailySync(db, {
     preflight: () => ({ cron: config.dailySyncCron }),
     withings: () => {
@@ -27,13 +35,13 @@ function cmdSyncAll() {
       if (!config.enableAppleHealthXml) return { status: 'disabled' };
       const results: any[] = [];
       importInboxFiles('./data/import-inbox/apple-health', new Set(['.xml']), (file) => {
-        try {
-          results.push({ file, ok: true, result: importAppleHealthXml(db, './data/raw', fs.readFileSync(file), new Date().toISOString()) });
-        } catch (error) {
-          results.push({ file, ok: false, error: String(error) });
-        }
+        results.push(importAppleHealthInboxFile(db, './data/raw', file, new Date().toISOString()));
       });
-      return results;
+      const summary = summarizeResults(results);
+      const healthDataFiles = results.filter((r) => r.format === 'health_data').length;
+      const cdaFiles = results.filter((r) => r.format === 'cda').length;
+      console.log(`apple-health inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped} (HealthData=${healthDataFiles}, CDA=${cdaFiles})`);
+      return { summary, results, formatCounts: { healthData: healthDataFiles, cda: cdaFiles } };
     },
     coros_files: () => {
       if (!config.enableCorosFiles) return { status: 'disabled' };
@@ -45,7 +53,9 @@ function cmdSyncAll() {
           results.push({ file, ok: false, error: String(error) });
         }
       });
-      return results;
+      const summary = summarizeResults(results);
+      console.log(`coros inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped}`);
+      return { summary, results };
     },
     screen_metrics: () => {
       if (!config.enableScreenMetricsImport) return { status: 'disabled' };
@@ -61,7 +71,9 @@ function cmdSyncAll() {
           results.push({ file, ok: false, error: String(error) });
         }
       });
-      return results;
+      const summary = summarizeResults(results);
+      console.log(`screens inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped}`);
+      return { summary, results };
     },
     staleness: () => ({
       sourceRows: updateSourceStaleness(db, {
