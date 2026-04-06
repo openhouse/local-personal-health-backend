@@ -1,5 +1,6 @@
 node_modules
 .env
 *.log
+data/
 data/derived/*.db
 data/derived/*.db-*
