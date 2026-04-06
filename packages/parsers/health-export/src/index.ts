@@ -9,9 +9,20 @@ export type HealthObservation = {
   endAt?: string;
 };
 
+function stripDoctype(xml: string): string {
+  return xml
+    .replace(/<!DOCTYPE[\s\S]*?\]\s*>/i, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/i, '');
+}
+
 export function parseAppleHealthXml(xml: string): HealthObservation[] {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '' });
-  const parsed = parser.parse(xml) as any;
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '',
+    processEntities: false
+  });
+  const sanitizedXml = stripDoctype(xml);
+  const parsed = parser.parse(sanitizedXml) as any;
   const records = parsed?.HealthData?.Record;
   const list = Array.isArray(records) ? records : records ? [records] : [];
   return list.flatMap((rec: any) => {
