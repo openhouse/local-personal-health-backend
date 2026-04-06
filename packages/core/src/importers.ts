@@ -336,8 +336,9 @@ function stripPrologAndDoctype(xml: string): string {
 export function detectAppleXmlFormat(xml: string): AppleXmlFormat {
   const normalized = stripPrologAndDoctype(xml);
   const rootTag = normalized.match(/^<([A-Za-z_][\w:.-]*)\b/)?.[1]?.toLowerCase();
-  if (rootTag === 'healthdata') return 'health_data';
-  if (rootTag === 'clinicaldocument') return 'cda';
+  const rootTagLocal = rootTag?.includes(':') ? rootTag.split(':').pop() : rootTag;
+  if (rootTagLocal === 'healthdata') return 'health_data';
+  if (rootTagLocal === 'clinicaldocument') return 'cda';
   return 'unsupported';
 }
 
@@ -383,14 +384,17 @@ export function importAppleHealthInboxFile(db: DB, rawRoot: string, file: string
 export function importCorosFile(db: DB, rawRoot: string, fileName: string, bytes: Buffer) {
   return withTransaction(db, () => {
     const lower = fileName.toLowerCase();
-    const artifactType = lower.endsWith('.tcx') ? 'tcx' : lower.endsWith('.fit') ? 'fit' : 'zip';
+    if (!lower.endsWith('.tcx') && !lower.endsWith('.fit')) {
+      throw new Error(`unsupported COROS workout payload: expected .tcx or .fit, got ${fileName}`);
+    }
+    const artifactType = lower.endsWith('.tcx') ? 'tcx' : 'fit';
     const rawId = persistRawArtifact(db, rawRoot, {
       sourceApp: 'coros', sourceSurface: 'export_file', captureMethod: 'official_export_file', captureConfidence: 1,
       capturedAt: new Date().toISOString(), artifactType, contentMime: 'application/octet-stream', bytes, subdir: 'coros'
     });
     const summary = artifactType === 'tcx' ? parseTcxSummary(bytes.toString('utf8')) : parseFitSummary(bytes);
     const sourceRecordId = stableHash({ fileName: fileName.split('/').pop(), summary });
-    db.prepare(`INSERT OR IGNORE INTO workouts(source_app, source_record_id, started_at, duration_seconds, distance_meters, raw_artifact_id)
+    const insertResult = db.prepare(`INSERT OR IGNORE INTO workouts(source_app, source_record_id, started_at, duration_seconds, distance_meters, raw_artifact_id)
       VALUES(?,?,?,?,?,?)`).run('coros', sourceRecordId, summary.startedAt ?? null, summary.durationSeconds ?? null, summary.distanceMeters ?? null, rawId);
     const workout = db.prepare('SELECT id FROM workouts WHERE source_app=? AND source_record_id=?').get('coros', sourceRecordId) as any;
     if (artifactType === 'tcx' && workout?.id) {
@@ -399,7 +403,13 @@ export function importCorosFile(db: DB, rawRoot: string, fileName: string, bytes
           .run(workout.id, lap.lapIndex, lap.durationSeconds ?? null, lap.distanceMeters ?? null, lap.avgHr ?? null);
       }
     }
-    return { rawId, workoutId: workout?.id ?? null };
+    const inserted = insertResult.changes > 0;
+    return {
+      rawId,
+      workoutId: workout?.id ?? null,
+      status: inserted ? 'imported' : 'skipped',
+      message: inserted ? 'imported workout file' : 'duplicate workout file skipped'
+    } as const;
   });
 }
 

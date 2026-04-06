@@ -1,9 +1,8 @@
-import fs from 'node:fs';
 import { loadConfig } from '../../../packages/core/src/config';
 import { openDb } from '../../../packages/db/src/db';
 import { migrate } from '../../../packages/db/src/migrate';
-import { importInboxFiles, markCountdownStaleness, runDailySync, updateSourceStaleness } from '../../../packages/jobs/src/index';
-import { importAppleHealthInboxFile, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../../../packages/core/src/importers';
+import { markCountdownStaleness, runDailySync, updateSourceStaleness } from '../../../packages/jobs/src/index';
+import { importAppleHealthInbox, importCorosInbox, importScreenMetricsInbox } from '../../../packages/jobs/src/inboxSync';
 import { runWithingsIncrementalSyncStub } from '../../../packages/connectors/withings/src/index';
 
 const config = loadConfig();
@@ -18,13 +17,6 @@ function cmdMigrate() {
 function cmdSyncAll() {
   migrate(db, 'packages/db/migrations');
 
-  const summarizeResults = (results: Array<{ status?: string; ok?: boolean }>) => ({
-    found: results.length,
-    imported: results.filter((r) => r.status === 'imported' || r.ok === true).length,
-    failed: results.filter((r) => r.status === 'failed' || r.ok === false).length,
-    skipped: results.filter((r) => r.status === 'skipped').length
-  });
-
   const id = runDailySync(db, {
     preflight: () => ({ cron: config.dailySyncCron }),
     withings: () => {
@@ -33,47 +25,26 @@ function cmdSyncAll() {
     },
     apple_health_xml: () => {
       if (!config.enableAppleHealthXml) return { status: 'disabled' };
-      const results: any[] = [];
-      importInboxFiles('./data/import-inbox/apple-health', new Set(['.xml']), (file) => {
-        results.push(importAppleHealthInboxFile(db, './data/raw', file, new Date().toISOString()));
-      });
-      const summary = summarizeResults(results);
-      const healthDataFiles = results.filter((r) => r.format === 'health_data').length;
-      const cdaFiles = results.filter((r) => r.format === 'cda').length;
+      const output = importAppleHealthInbox(db, './data/raw', './data/import-inbox/apple-health', new Date().toISOString());
+      const { summary } = output;
+      const healthDataFiles = output.formatCounts.healthData;
+      const cdaFiles = output.formatCounts.cda;
       console.log(`apple-health inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped} (HealthData=${healthDataFiles}, CDA=${cdaFiles})`);
-      return { summary, results, formatCounts: { healthData: healthDataFiles, cda: cdaFiles } };
+      return output;
     },
     coros_files: () => {
       if (!config.enableCorosFiles) return { status: 'disabled' };
-      const results: any[] = [];
-      importInboxFiles('./data/import-inbox/coros', new Set(['.fit', '.tcx', '.zip']), (file) => {
-        try {
-          results.push({ file, ok: true, result: importCorosFile(db, './data/raw', file, fs.readFileSync(file)) });
-        } catch (error) {
-          results.push({ file, ok: false, error: String(error) });
-        }
-      });
-      const summary = summarizeResults(results);
+      const output = importCorosInbox(db, './data/raw', './data/import-inbox/coros');
+      const { summary } = output;
       console.log(`coros inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped}`);
-      return { summary, results };
+      return output;
     },
     screen_metrics: () => {
       if (!config.enableScreenMetricsImport) return { status: 'disabled' };
-      const results: any[] = [];
-      importInboxFiles('./data/import-inbox/screens', new Set(['.json']), (file) => {
-        try {
-          const payload = readJsonFile(file);
-          const result = Array.isArray(payload.metrics)
-            ? importCorosSemanticSnapshot(db, './data/raw', payload)
-            : importScreenMetric(db, './data/raw', payload);
-          results.push({ file, ok: true, result });
-        } catch (error) {
-          results.push({ file, ok: false, error: String(error) });
-        }
-      });
-      const summary = summarizeResults(results);
+      const output = importScreenMetricsInbox(db, './data/raw', './data/import-inbox/screens');
+      const { summary } = output;
       console.log(`screens inbox: found=${summary.found} imported=${summary.imported} failed=${summary.failed} skipped=${summary.skipped}`);
-      return { summary, results };
+      return output;
     },
     staleness: () => ({
       sourceRows: updateSourceStaleness(db, {

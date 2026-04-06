@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { DB } from '../../db/src/db';
+import { listInboxFiles } from './inboxSync';
 
 type JobFn = (db: DB) => unknown;
 
@@ -126,15 +125,9 @@ function flatten(output: unknown): Array<{ status?: string; ok?: boolean }> {
 }
 
 export function importInboxFiles(dir: string, extensionSet: Set<string>, handler: (absPath: string) => void): number {
-  if (!fs.existsSync(dir)) return 0;
-  let count = 0;
-  for (const f of fs.readdirSync(dir)) {
-    const abs = path.join(dir, f);
-    if (!fs.statSync(abs).isFile()) continue;
-    const ext = path.extname(f).toLowerCase();
-    if (!extensionSet.has(ext)) continue;
+  const files = listInboxFiles(dir, extensionSet, false);
+  for (const abs of files) {
     handler(abs);
-    count += 1;
   }
-  return count;
+  return files.length;
 }

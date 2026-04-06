@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb } from '../packages/db/src/db';
 import { migrate } from '../packages/db/src/migrate';
 import { persistRawArtifact } from '../packages/db/src/rawArtifactStore';
 import { detectAppleXmlFormat, importAppleHealthInboxFile, importAppleHealthXml, importCorosFile, importCorosSemanticSnapshot, importScreenMetric, readJsonFile } from '../packages/core/src/importers';
 import { markCountdownStaleness, runDailySync, updateSourceStaleness } from '../packages/jobs/src/index';
+import { importAppleHealthInbox, importCorosInbox, listInboxFiles } from '../packages/jobs/src/inboxSync';
 import { getLatestAssessment, getMetricHistory } from '../packages/read-models/src/index';
 
 let tmp: string;
@@ -136,6 +138,103 @@ describe('foundation', () => {
     expect(entries.filter((r) => r.status === 'skipped').length).toBe(1);
     expect(entries.find((r) => r.file.endsWith('export_cda.xml'))?.message).toContain('CDA');
     expect((db.prepare('SELECT COUNT(*) c FROM sleep_sessions').get() as any).c).toBe(1);
+  });
+
+  it('namespaced CDA root tag is classified as cda', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><cda:ClinicalDocument xmlns:cda="urn:hl7-org:v3"><id root="x"/></cda:ClinicalDocument>`;
+    expect(detectAppleXmlFormat(xml)).toBe('cda');
+  });
+
+  it('recursive inbox listing returns nested workout files', () => {
+    const inbox = path.join(tmp, 'coros');
+    fs.mkdirSync(path.join(inbox, 'a', 'b'), { recursive: true });
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(inbox, 'a', 'b', 'nested.tcx'));
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(inbox, 'top.tcx'));
+
+    const nonRecursive = listInboxFiles(inbox, new Set(['.tcx']), false);
+    const recursive = listInboxFiles(inbox, new Set(['.tcx']), true);
+    expect(nonRecursive.length).toBe(1);
+    expect(recursive.length).toBe(2);
+  });
+
+  it('coros extracted nested folder imports multiple workouts and rerun is idempotent', () => {
+    const db = openDb(path.join(tmp, 'coros-extracted.db'));
+    migrate(db, 'packages/db/migrations');
+    const inbox = path.join(tmp, 'import-inbox', 'coros', 'exportSportData_123');
+    fs.mkdirSync(path.join(inbox, 'deep'), { recursive: true });
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(inbox, 'w1.tcx'));
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(inbox, 'deep', 'w2.tcx'));
+
+    const first = importCorosInbox(db, tmp, path.join(tmp, 'import-inbox', 'coros'));
+    expect(first.summary.imported).toBe(2);
+    expect((db.prepare('SELECT COUNT(*) c FROM workouts').get() as any).c).toBe(2);
+
+    const second = importCorosInbox(db, tmp, path.join(tmp, 'import-inbox', 'coros'));
+    expect(second.summary.imported).toBe(0);
+    expect(second.summary.skipped).toBe(2);
+    expect((db.prepare('SELECT COUNT(*) c FROM workouts').get() as any).c).toBe(2);
+  });
+
+  it('coros zip with multiple workouts imports entry-by-entry and avoids duplicate when extracted dir exists', () => {
+    const db = openDb(path.join(tmp, 'coros-zip.db'));
+    migrate(db, 'packages/db/migrations');
+    const inbox = path.join(tmp, 'import-inbox', 'coros');
+    const exportDir = path.join(inbox, 'exportSportData_abc');
+    fs.mkdirSync(exportDir, { recursive: true });
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(exportDir, 'a.tcx'));
+    fs.copyFileSync('tests/fixtures/workout-sample.tcx', path.join(exportDir, 'b.tcx'));
+    const zipPath = path.join(inbox, 'exportSportData_abc.zip');
+
+    const zipCreate = spawnSync('python3', [
+      '-c',
+      'import sys, zipfile, pathlib; base=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]);'
+      + 'z=zipfile.ZipFile(out, "w");'
+      + '[z.write(p, p.relative_to(base).as_posix()) for p in sorted(base.rglob("*")) if p.is_file()];'
+      + 'z.close()',
+      exportDir,
+      zipPath
+    ], { encoding: 'utf8' });
+    expect(zipCreate.status).toBe(0);
+
+    const output = importCorosInbox(db, tmp, inbox);
+    expect(output.summary.imported).toBe(2);
+    expect(output.results.some((r) => r.file === zipPath && r.status === 'skipped')).toBe(true);
+    expect((db.prepare('SELECT COUNT(*) c FROM workouts').get() as any).c).toBe(2);
+  });
+
+  it('coros bad zip marks phase as partial_failure', () => {
+    const db = openDb(path.join(tmp, 'coros-bad-zip.db'));
+    migrate(db, 'packages/db/migrations');
+    const inbox = path.join(tmp, 'import-inbox', 'coros');
+    fs.mkdirSync(inbox, { recursive: true });
+    fs.writeFileSync(path.join(inbox, 'broken.zip'), Buffer.from('not-a-zip'));
+
+    const id = runDailySync(db, {
+      coros_files: () => importCorosInbox(db, tmp, inbox),
+      staleness: () => ({ changed: 0 })
+    });
+    const row = db.prepare('SELECT status, details_json FROM job_runs WHERE id = ?').get(id) as any;
+    expect(row.status).toBe('partial_failure');
+    const details = JSON.parse(row.details_json);
+    expect(details.phases[0].status).toBe('error');
+    expect(details.phases[0].output.summary.failed).toBe(1);
+  });
+
+  it('apple inbox summary tracks HealthData and CDA counts', () => {
+    const db = openDb(path.join(tmp, 'apple-summary.db'));
+    migrate(db, 'packages/db/migrations');
+    const inbox = path.join(tmp, 'apple');
+    fs.mkdirSync(inbox, { recursive: true });
+    fs.copyFileSync('tests/fixtures/apple-health-realistic-export.xml', path.join(inbox, 'export.xml'));
+    fs.copyFileSync('tests/fixtures/apple-health-export-cda.xml', path.join(inbox, 'export_cda.xml'));
+
+    const output = importAppleHealthInbox(db, tmp, inbox, new Date().toISOString());
+    expect(output.summary.found).toBe(2);
+    expect(output.summary.imported).toBe(1);
+    expect(output.summary.skipped).toBe(1);
+    expect(output.formatCounts.healthData).toBe(1);
+    expect(output.formatCounts.cda).toBe(1);
+    expect(output.results.find((r) => r.file.endsWith('export_cda.xml'))?.format).toBe('cda');
   });
 
   it('countdown derives target_at and stale marking flips', () => {
